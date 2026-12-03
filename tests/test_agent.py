@@ -1,3 +1,5 @@
+import secrets
+
 import pytest
 
 from tasks.agent import AGENT_ROUTES, AgentAccess
@@ -134,3 +136,10 @@ def test_the_key_cannot_tick_off_a_task_that_is_not_due_or_overdue(agent_client,
     assert store.get(later)["completed"] is False
     missing = agent_client.post("/api/v1/tasks/9999/complete", headers=agent_headers(), environ_overrides=from_address(BRAIN))
     assert missing.status_code == 403
+
+
+def test_every_key_the_docs_recommend_is_accepted(monkeypatch, tmp_path):
+    for make in (lambda: secrets.token_urlsafe(32), lambda: secrets.token_hex(32)):
+        for _ in range(2000):
+            key = make()
+            assert settings_with(monkeypatch, tmp_path, AGENT_KEY=key, AGENT_ALLOWED_FROM=BRAIN).agent_key == key
