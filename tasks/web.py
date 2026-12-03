@@ -22,6 +22,7 @@ CSRF_HEADER = "X-CSRF-Token"
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 PUBLIC_PATHS = ("/api/health",)
 SIGNED_OUT_TEXT = "Sign in through the main sign-in page first."
+AGENT_COMPLETES_ONLY_DUE_TEXT = "that key can only tick off tasks that are due today or overdue"
 NESTED_TOO_DEEPLY_TEXT = "that JSON is nested too deeply"
 WRONG_HOST_TEXT = ("this app does not answer on that host name (AUTH_MODE=local answers on localhost, 127.0.0.1 or "
                    "[::1] at its own port; the own sign-in answers on the names in ALLOWED_HOSTS, or with it empty on "
@@ -282,6 +283,8 @@ def create_app(store: TaskStore, auth, secret: bytes, agent: AgentAccess | None 
 
     @app.post("/api/v1/tasks/<int:task_id>/complete")
     def api_complete(task_id: int):
+        if g.user == AGENT_USER and task_id not in {task["id"] for task in store.list_view("today")["tasks"]}:
+            raise TaskError(AGENT_COMPLETES_ONLY_DUE_TEXT, status=403)
         result = store.complete(task_id)
         return jsonify({"task": _v1_item(result["task"]), "next": _v1_item(result["next"])})
 

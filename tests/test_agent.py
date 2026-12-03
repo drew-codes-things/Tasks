@@ -6,7 +6,7 @@ from tasks.web import create_app
 from test_auth import settings_with
 from tasks.config import ConfigError
 
-KEY = "a" * 40
+KEY = "0123456789abcdef" * 4
 BRAIN = "192.168.0.10"
 STRANGER = "192.168.0.99"
 
@@ -32,7 +32,7 @@ def agent_client(store):
 
 
 def test_the_key_adds_and_lists_and_completes_without_a_csrf_token(agent_client):
-    added = agent_client.post("/api/v1/tasks", json={"text": "buy milk"}, headers=agent_headers(), environ_overrides=from_address(BRAIN))
+    added = agent_client.post("/api/v1/tasks", json={"text": "buy milk today"}, headers=agent_headers(), environ_overrides=from_address(BRAIN))
     assert added.status_code == 201
     task_id = added.get_json()["task"]["id"]
     today = agent_client.get("/api/v1/today", headers=agent_headers(), environ_overrides=from_address(BRAIN))
@@ -95,7 +95,42 @@ def test_settings_take_a_key_with_its_address(monkeypatch, tmp_path):
 @pytest.mark.parametrize("values", [{"AGENT_KEY": "short", "AGENT_ALLOWED_FROM": BRAIN}, {"AGENT_KEY": KEY},
                                     {"AGENT_ALLOWED_FROM": BRAIN}, {"AGENT_KEY": KEY, "AGENT_ALLOWED_FROM": "not-an-address"},
                                     {"AGENT_KEY": KEY, "AGENT_ALLOWED_FROM": "8.8.0.0/16"},
-                                    {"AGENT_KEY": "a b" + "c" * 40, "AGENT_ALLOWED_FROM": BRAIN}])
+                                    {"AGENT_KEY": "a b" + "c" * 40, "AGENT_ALLOWED_FROM": BRAIN},
+                                    {"AGENT_KEY": "a" * 40, "AGENT_ALLOWED_FROM": BRAIN},
+                                    {"AGENT_KEY": "ab" * 20, "AGENT_ALLOWED_FROM": BRAIN},
+                                    {"AGENT_KEY": KEY, "AGENT_ALLOWED_FROM": "::ffff:0:0/96"},
+                                    {"AGENT_KEY": KEY, "AGENT_ALLOWED_FROM": "::ffff:192.168.0.10"},
+                                    {"AGENT_KEY": KEY, "AGENT_ALLOWED_FROM": "0.0.0.0"},
+                                    {"AGENT_KEY": KEY, "AGENT_ALLOWED_FROM": "::"},
+                                    {"AGENT_KEY": KEY, "AGENT_ALLOWED_FROM": "8.8.8.8"},
+                                    {"AGENT_KEY": KEY, "AGENT_ALLOWED_FROM": "10.0.0.0/8"},
+                                    {"AGENT_KEY": KEY, "AGENT_ALLOWED_FROM": "192.168.0.0/16"},
+                                    {"AGENT_KEY": KEY, "AGENT_ALLOWED_FROM": BRAIN, "TRUSTED_PROXIES": "192.168.0.0/24"},
+                                    {"AGENT_KEY": KEY, "AGENT_ALLOWED_FROM": BRAIN, "TRUSTED_PROXIES": "127.0.0.1,192.168.0.10"},
+                                    {"AGENT_KEY": KEY, "AGENT_ALLOWED_FROM": "127.0.0.1", "TRUSTED_PROXIES": "127.0.0.1"}])
 def test_settings_refuse_a_weak_or_open_key(monkeypatch, tmp_path, values):
     with pytest.raises(ConfigError):
         settings_with(monkeypatch, tmp_path, **values)
+
+
+def test_a_narrow_private_range_and_a_loopback_proxy_are_accepted(monkeypatch, tmp_path):
+    settings = settings_with(monkeypatch, tmp_path, AGENT_KEY=KEY, AGENT_ALLOWED_FROM="192.168.0.0/28,fd00::10",
+                             TRUSTED_PROXIES="127.0.0.1,::1")
+    assert settings.agent_allowed_from == ("192.168.0.0/28", "fd00::10")
+
+
+def test_a_peer_seen_as_an_ipv4_mapped_address_still_matches_its_ipv4_entry():
+    agent = AgentAccess(KEY, (BRAIN,), AGENT_ROUTES)
+    headers = {"Authorization": f"Bearer {KEY}"}
+    assert agent.claims(f"::ffff:{BRAIN}", headers)
+    assert not agent.claims(f"::ffff:{STRANGER}", headers)
+
+
+def test_the_key_cannot_tick_off_a_task_that_is_not_due_or_overdue(agent_client, store):
+    later = store.quick_add("water the plants")[0]["id"]
+    response = agent_client.post(f"/api/v1/tasks/{later}/complete", headers=agent_headers(), environ_overrides=from_address(BRAIN))
+    assert response.status_code == 403
+    assert response.get_json() == {"error": "that key can only tick off tasks that are due today or overdue"}
+    assert store.get(later)["completed"] is False
+    missing = agent_client.post("/api/v1/tasks/9999/complete", headers=agent_headers(), environ_overrides=from_address(BRAIN))
+    assert missing.status_code == 403
