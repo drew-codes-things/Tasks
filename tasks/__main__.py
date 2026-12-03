@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo
 
 from waitress import serve
 
+from .agent import AGENT_ROUTES, AgentAccess
 from .auth import LocalAuth, ProxyAuth, SecretKeyError, load_or_create_secret
 from .config import ConfigError, Settings, load_settings
 from .db import Database
@@ -48,7 +49,8 @@ def main() -> int:
     auth = build_auth(settings, secret)
     if isinstance(auth, PasswordAuth) and auth.needs_setup():
         auth.setup_code()
-    app = create_app(store, auth, secret)
+    agent = AgentAccess(settings.agent_key, settings.agent_allowed_from, AGENT_ROUTES)
+    app = create_app(store, auth, secret, agent)
     log.info("Tasks on http://%s:%d, data in %s, sign-in %s, dates in %s, %d expired tasks removed from the bin",
              settings.bind_host, settings.port, settings.data_dir, settings.auth_mode, settings.time_zone, removed)
     serve(app, host=settings.bind_host, port=settings.port, threads=WAITRESS_THREADS, max_request_body_size=MAX_REQUEST_BYTES,

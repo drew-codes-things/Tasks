@@ -201,6 +201,8 @@ from those addresses; in the default mode it is never read.
 | `BIND_HOST` / `PORT` | Where the app listens. Default `127.0.0.1:8100`. |
 | `DATA_DIR` | Database (`tasks.db`), the owner account (`owner.json`) and the secret key (`secret_key`). Default `./data`. |
 | `TRUSTED_PROXIES` | Addresses or networks whose user header is believed in `proxy` mode, comma separated. No default: `proxy` mode refuses to start without it. A network with host bits set (`10.0.0.16/24`) or one that reaches public addresses (`0.0.0.0/0`, `::/0`) stops the app at start-up; a single public address is allowed. In `builtin` mode, the proxies whose `X-Forwarded-For` gives the visitor's address to the lockout. |
+| `AGENT_KEY` | empty | A key (40 or more plain ASCII characters, no spaces) that lets one program on another machine use a few routes with `Authorization: Bearer <key>`. Empty: the app is exactly as without it. Needs `AGENT_ALLOWED_FROM`. |
+| `AGENT_ALLOWED_FROM` | empty | The address or addresses the key is accepted from, comma separated, same rules as `TRUSTED_PROXIES`. Required with `AGENT_KEY`; a key from any other address is ignored as if it had not been sent. |
 | `ALLOWED_HOSTS` | In `builtin` mode, the only host names the app answers on, comma separated (others get 421). Empty: `localhost`, `127.0.0.1`, `[::1]`, IP addresses and this machine's own name. |
 | `SECURE_COOKIES` | `auto` (default): the session cookie is `Secure` except on plain `http` to `localhost`, `127.0.0.1` or `[::1]`. `true` or `false` force it. Only used in `builtin` mode. |
 | `USER_HEADER` | The header the proxy fills in. Default `X-Forwarded-User`. |
@@ -210,6 +212,17 @@ from those addresses; in the default mode it is never read.
 | `TIME_ZONE` | The zone "today" and due times are worked out in. Default `Europe/London`. |
 
 ---
+
+
+### A key for one program (`AGENT_KEY`)
+
+A program on another machine, such as an assistant, can use `GET /api/v1/today`, `POST /api/v1/tasks` and `POST /api/v1/tasks/<id>/complete` with a bearer key instead of the sign-in proxy. Nothing else: deleting, editing, exporting and every other route answer `403` to the key.
+
+- Set `AGENT_KEY` and `AGENT_ALLOWED_FROM` in the app's env file. The app refuses to start with one and not the other, with a key under 40 characters, or with an allowed address range that reaches public addresses.
+- The key is checked in constant time, only from the allowed addresses, and is never written to the log or an error message. A wrong key from an allowed address answers `401`; the right key from any other address is ignored like no key at all.
+- Writes with the key skip the CSRF token and `Origin` check on those routes only. The user header is not used and the key is not a sign-in: it does not open the pages.
+- The app has to be reachable by that machine: set `BIND_HOST` to a LAN address and allow only that machine to the port in the firewall. `TRUSTED_PROXIES` stays as it is, so nobody on the LAN can borrow the proxy's user header.
+- Example: `AGENT_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(32))')` and `AGENT_ALLOWED_FROM=192.168.1.17`; then `curl -H "Authorization: Bearer $AGENT_KEY" http://<app address>:8100/...`.
 
 ## How sign-in and writes are protected
 
@@ -446,13 +459,7 @@ curl -sf "${user[@]}" -H "X-CSRF-Token: $token" -H 'Content-Type: application/js
   -d '{"text": "call mum tomorrow 5pm"}' http://127.0.0.1:8100/api/v1/tasks
 ```
 
-**Open question:** this API is guarded exactly like the rest of the app:
-only the sign-in proxy's user header is believed, and only from
-`127.0.0.1`. As deployed it is therefore only reachable from the server
-itself (the app listens on `127.0.0.1` and Caddy lets in only a signed-in
-browser), so a program on another machine, Arty's brain included, cannot
-call it yet. That needs a decision first: a key of Arty's own, or a route
-through Caddy.
+As deployed the app listens on `127.0.0.1` and only the sign-in proxy's user header is believed, so a program on another machine cannot call it unless it uses the key described under "A key for one program (`AGENT_KEY`)".
 
 ### The app's own API
 
