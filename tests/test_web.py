@@ -291,3 +291,11 @@ def test_the_import_error_in_the_page_names_starfire_tasks():
     script = (Path(__file__).resolve().parent.parent / "tasks" / "static" / "app.js").read_text()
     assert "That file is not a Starfire Tasks export" in script
     assert "`${title} - Starfire Tasks`" in script
+
+
+def test_a_stale_save_answers_409_with_a_reason(owner):
+    task = owner.post("/api/tasks", json={"title": "Dentist"}).get_json()
+    owner.patch(f"/api/tasks/{task['id']}", json={"notes": "phone"})
+    response = owner.patch(f"/api/tasks/{task['id']}", json={"title": "Dentist visit", "version": task["version"]})
+    assert response.status_code == 409
+    assert "another device" in response.get_json()["error"]

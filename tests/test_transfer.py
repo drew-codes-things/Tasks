@@ -26,8 +26,8 @@ def seed(store):
 
 
 def comparable(store):
-    return [{key: value for key, value in task.items() if key not in ("id", "listId", "parentId")}
-            | {"subtasks": [{key: value for key, value in subtask.items() if key not in ("id", "listId", "parentId")}
+    return [{key: value for key, value in task.items() if key not in ("id", "listId", "parentId", "version")}
+            | {"subtasks": [{key: value for key, value in subtask.items() if key not in ("id", "listId", "parentId", "version")}
                             for subtask in task["subtasks"]]}
             for task in store.all_tasks()]
 

@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     trashed_at REAL,
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
+    version INTEGER NOT NULL DEFAULT 0,
     CHECK (due_time IS NULL OR due_date IS NOT NULL)
 );
 CREATE INDEX IF NOT EXISTS tasks_by_list ON tasks (list_id, completed_at, trashed_at);
@@ -50,12 +51,19 @@ END;
 """
 
 
+def _add_version_column(connection: sqlite3.Connection) -> None:
+    columns = [row[1] for row in connection.execute("PRAGMA table_info(tasks)")]
+    if columns and "version" not in columns:
+        connection.execute("ALTER TABLE tasks ADD COLUMN version INTEGER NOT NULL DEFAULT 0")
+
+
 class Database:
     def __init__(self, path: Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as connection:
             connection.execute("PRAGMA journal_mode = WAL")
+            _add_version_column(connection)
             connection.executescript(SCHEMA)
 
     def _open(self) -> sqlite3.Connection:

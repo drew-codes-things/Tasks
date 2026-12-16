@@ -25,6 +25,7 @@ MAX_SUBTASKS_PER_TASK = 500
 DEFAULT_PRIORITY = 4
 PRIORITIES = (1, 2, 3, 4)
 LARGEST_DATABASE_INTEGER = 2 ** 63 - 1
+STALE_SAVE_TEXT = "this task was changed on another device, reload to see the changes"
 SEARCH_TERM = re.compile(r"\w+")
 VIEWS = ("today", "upcoming", "list", "completed", "bin", "search")
 TASK_DEFAULTS = {"title": "", "notes": "", "dueDate": None, "dueTime": None, "priority": DEFAULT_PRIORITY,
@@ -109,6 +110,12 @@ def clean_fields(data) -> dict:
     if unknown:
         raise TaskError(f"unknown field: {', '.join(unknown)}")
     return {name: FIELD_CLEANERS[name](value) for name, value in data.items()}
+
+
+def _clean_version(value) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= LARGEST_DATABASE_INTEGER:
+        raise TaskError("version must be the number the task had when it was loaded")
+    return value
 
 
 def clean_list_name(value) -> str:
@@ -230,18 +237,25 @@ class TaskStore:
             return self._load(connection, task_id)
 
     def update(self, task_id: int, data) -> dict:
-        changes = clean_fields(data)
+        if not isinstance(data, dict):
+            raise TaskError("send a JSON object")
+        sent = dict(data)
+        has_version = "version" in sent
+        loaded_version = _clean_version(sent.pop("version")) if has_version else None
+        changes = clean_fields(sent)
         if changes.get("dueDate", "unchanged") is None:
             changes.setdefault("dueTime", None)
             changes.setdefault("repeat", None)
         with self.database.connect(immediate=True) as connection:
             row = self._editable_row(connection, task_id)
+            if has_version and row["version"] != loaded_version:
+                raise TaskError(STALE_SAVE_TEXT, status=409)
             fields = {**self._fields_of(row), **changes}
             self._check_changed_task(connection, task_id, row, fields)
             columns = [name for name in COLUMN_FOR_FIELD if name in changes or name == "listId"]
             values = [self._column_value(name, fields[name]) for name in columns]
             assignments = "".join(f"{COLUMN_FOR_FIELD[name]} = ?, " for name in columns)
-            connection.execute(f"UPDATE tasks SET {assignments}updated_at = ? WHERE id = ?", (*values, self.clock(), task_id))
+            connection.execute(f"UPDATE tasks SET {assignments}updated_at = ?, version = version + 1 WHERE id = ?", (*values, self.clock(), task_id))
             if fields["parentId"] is None:
                 connection.execute("UPDATE tasks SET list_id = ? WHERE parent_id = ?", (fields["listId"], task_id))
             return self._load(connection, task_id)
@@ -252,7 +266,7 @@ class TaskStore:
             if row["completed_at"] is not None:
                 return {"task": self._load(connection, task_id), "next": self._load_if_present(connection, row["next_id"])}
             current = self.clock()
-            connection.execute("UPDATE tasks SET completed_at = ?, updated_at = ? WHERE id = ? OR (parent_id = ? AND completed_at IS NULL)",
+            connection.execute("UPDATE tasks SET completed_at = ?, updated_at = ?, version = version + 1 WHERE id = ? OR (parent_id = ? AND completed_at IS NULL)",
                                (current, current, task_id, task_id))
             next_id = self._spawn_next(connection, row)
             if next_id is not None:
@@ -267,9 +281,9 @@ class TaskStore:
                 self._refuse_when_parent_done(connection, row)
                 binned = self._bin_open_successor(connection, row["next_id"])
                 current = self.clock()
-                connection.execute("UPDATE tasks SET completed_at = NULL, updated_at = ? WHERE parent_id = ? AND completed_at = ?",
+                connection.execute("UPDATE tasks SET completed_at = NULL, updated_at = ?, version = version + 1 WHERE parent_id = ? AND completed_at = ?",
                                    (current, task_id, row["completed_at"]))
-                connection.execute("UPDATE tasks SET completed_at = NULL, next_id = NULL, updated_at = ? WHERE id = ?",
+                connection.execute("UPDATE tasks SET completed_at = NULL, next_id = NULL, updated_at = ?, version = version + 1 WHERE id = ?",
                                    (current, task_id))
             return {"task": self._load(connection, task_id), "binned": binned}
 
@@ -277,7 +291,7 @@ class TaskStore:
         with self.database.connect(immediate=True) as connection:
             self._row(connection, task_id)
             current = self.clock()
-            connection.execute("UPDATE tasks SET trashed_at = ? WHERE (id = ? OR parent_id = ?) AND trashed_at IS NULL",
+            connection.execute("UPDATE tasks SET trashed_at = ?, version = version + 1 WHERE (id = ? OR parent_id = ?) AND trashed_at IS NULL",
                                (current, task_id, task_id))
             return self._load(connection, task_id)
 
@@ -288,7 +302,7 @@ class TaskStore:
                 return self._load(connection, task_id)
             if row["parent_id"] is not None and self._row(connection, row["parent_id"])["trashed_at"] is not None:
                 raise TaskError("restore the parent task first, its subtasks come back with it", status=409)
-            connection.execute("UPDATE tasks SET trashed_at = NULL WHERE id = ? OR (parent_id = ? AND trashed_at = ?)",
+            connection.execute("UPDATE tasks SET trashed_at = NULL, version = version + 1 WHERE id = ? OR (parent_id = ? AND trashed_at = ?)",
                                (task_id, task_id, row["trashed_at"]))
             return self._load(connection, task_id)
 
@@ -544,6 +558,7 @@ class TaskStore:
             "overdue": self._is_overdue(row, due, clock_time, self.now()) and row["trashed_at"] is None,
             "createdAt": to_iso(row["created_at"]),
             "updatedAt": to_iso(row["updated_at"]),
+            "version": row["version"],
         }
         if row["parent_id"] is None:
             task["subtasks"] = self._subtasks(connection, row, include_binned_subtasks)

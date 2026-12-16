@@ -435,3 +435,57 @@ def test_a_list_view_says_when_it_is_cut(store, database):
     add(store, "one more")
     view = store.list_view("list", INBOX_ID)
     assert (len(view["tasks"]), view["more"]) == (500, True)
+
+
+def test_a_stale_save_is_refused_and_keeps_the_other_devices_change(store):
+    task = add(store, "Dentist", dueDate="2026-12-18", dueTime="09:30")
+    store.update(task["id"], {"dueDate": "2026-12-23", "notes": "phone 0123"})
+    with pytest.raises(TaskError) as error:
+        store.update(task["id"], {"title": "Dentist visit", "version": task["version"]})
+    assert error.value.status == 409
+    assert "another device" in str(error.value)
+    kept = store.get(task["id"])
+    assert (kept["title"], kept["dueDate"], kept["notes"]) == ("Dentist", "2026-12-23", "phone 0123")
+
+
+def test_a_save_with_the_current_version_is_accepted(store):
+    task = add(store, "Dentist")
+    updated = store.update(task["id"], {"title": "Dentist visit", "version": task["version"]})
+    assert updated["title"] == "Dentist visit"
+    assert updated["version"] > task["version"]
+
+
+def test_a_save_without_a_version_is_accepted_as_before(store):
+    task = add(store, "Dentist")
+    store.update(task["id"], {"notes": "x"})
+    assert store.update(task["id"], {"title": "Dentist visit"})["title"] == "Dentist visit"
+
+
+def test_completing_a_task_makes_an_open_editor_stale(store):
+    task = add(store, "Dentist")
+    store.complete(task["id"])
+    with pytest.raises(TaskError) as error:
+        store.update(task["id"], {"title": "x", "version": task["version"]})
+    assert error.value.status == 409
+
+
+@pytest.mark.parametrize("version", ["1", True, -1, 1.5, None])
+def test_a_bad_version_is_refused(store, version):
+    task = add(store, "Dentist")
+    with pytest.raises(TaskError) as error:
+        store.update(task["id"], {"title": "x", "version": version})
+    assert error.value.status == 400
+
+
+def test_an_old_database_gains_the_version_column(tmp_path):
+    import sqlite3
+    from tasks.db import Database
+    path = tmp_path / "old.db"
+    Database(path)
+    connection = sqlite3.connect(path)
+    connection.execute("ALTER TABLE tasks DROP COLUMN version")
+    connection.commit()
+    connection.close()
+    Database(path)
+    connection = sqlite3.connect(path)
+    assert "version" in [row[1] for row in connection.execute("PRAGMA table_info(tasks)")]

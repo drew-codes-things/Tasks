@@ -550,6 +550,7 @@ function openEditor(task) {
   byId('editor-parent').textContent = task.parentId ? `Subtask of ${task.parentTitle}` : '';
   byId('editor-subtasks').hidden = Boolean(task.parentId);
   byId('editor-subtask-list').replaceChildren(...(task.subtasks || []).map(subtaskRow));
+  byId('editor-stale').hidden = true;
   byId('editor').showModal();
   byId('editor-title').focus();
 }
@@ -567,13 +568,23 @@ async function saveEditor(event) {
     priority: Number(byId('editor-priority').value),
   };
   if (!task.parentId) Object.assign(fields, { listId: Number(byId('editor-list').value), repeat: dueDate ? readRepeat() : null });
+  const changes = changedFields(task, fields);
   try {
-    await api('PATCH', `/api/tasks/${task.id}`, fields);
+    if (Object.keys(changes).length) await api('PATCH', `/api/tasks/${task.id}`, { ...changes, version: task.version });
     byId('editor').close();
     await refresh();
   } catch (error) {
+    if (error instanceof ApiError && error.status === 409) byId('editor-stale').hidden = false;
     reportError(error);
   }
+}
+
+function changedFields(task, fields) {
+  const changes = {};
+  for (const [name, value] of Object.entries(fields)) {
+    if (JSON.stringify(value) !== JSON.stringify(task[name])) changes[name] = value;
+  }
+  return changes;
 }
 
 async function addSubtask(event) {
