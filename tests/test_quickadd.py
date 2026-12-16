@@ -261,3 +261,37 @@ def test_words_that_only_look_like_dates_or_repeats_stay_in_the_title(text):
 def test_those_words_still_count_at_the_end_or_next_to_other_schedule_words(text, title, due_date, repeat):
     result = parsed(text)
     assert (result["title"], result["dueDate"], result["repeat"]) == (title, due_date, repeat)
+
+
+@pytest.mark.parametrize("text, title", [
+    ("look at 3 houses", "look at 3 houses"),
+    ("buy at 5 shops", "buy at 5 shops"),
+    ("run 5 may 2000 metres", "run 5 may 2000 metres"),
+])
+def test_phrases_that_only_look_like_a_time_or_a_past_date_stay_in_the_title(text, title):
+    summary = parsed(text)
+    assert (summary["title"], summary["dueDate"], summary["dueTime"]) == (title, None, None)
+
+
+def test_at_a_number_still_sets_a_time_when_nothing_plural_follows():
+    summary = parsed("call mum at 5 tomorrow")
+    assert (summary["title"], summary["dueDate"], summary["dueTime"]) == ("call mum", "2026-11-14", "05:00")
+
+
+def test_a_spelled_out_date_with_a_year_in_the_past_is_not_a_due_date():
+    assert parsed("renew passport 8 dec 2025")["dueDate"] is None
+    assert parsed("renew passport 8 dec 2027")["dueDate"] == "2027-12-08"
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("8 Dec", date(2026, 12, 8)),
+    ("15 Dec 09:00", date(2026, 12, 15)),
+    ("16 Dec", date(2026, 12, 16)),
+    ("20 Nov", date(2026, 11, 20)),
+    ("5 Jan", date(2027, 1, 5)),
+    ("29 Feb", date(2028, 2, 29)),
+    ("8 Dec 2027", date(2027, 12, 8)),
+])
+def test_a_schedule_without_a_year_is_the_date_nearest_today_so_overdue_stays_overdue(text, expected):
+    result = parse_schedule(text, london(2026, 12, 16, 10, 0))
+    assert result[0] == expected

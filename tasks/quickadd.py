@@ -25,6 +25,7 @@ MONTHS = {
     "september": 9, "sep": 9, "sept": 9, "october": 10, "oct": 10, "november": 11, "nov": 11,
     "december": 12, "dec": 12,
 }
+MIN_PLURAL_NOUN_LENGTH = 3
 WEEKDAYS_THAT_ARE_ALSO_WORDS = ("sun", "sat", "wed")
 TODAY_WORDS = ("today",)
 TOMORROW_WORDS = ("tomorrow", "tmrw")
@@ -104,7 +105,11 @@ def _real_date(year: int, month: int, day: int) -> date | None:
     return candidate if is_due_date_in_range(candidate) else None
 
 
-def _date_without_year(month: int, day: int, today: date) -> date | None:
+def _date_without_year(month: int, day: int, today: date, nearest_to_today: bool = False) -> date | None:
+    if nearest_to_today:
+        years = range(today.year - LEAP_YEAR_SEARCH, today.year + LEAP_YEAR_SEARCH + 1)
+        candidates = [candidate for candidate in (_real_date(year, month, day) for year in years) if candidate]
+        return min(candidates, key=lambda candidate: (abs((candidate - today).days), candidate < today), default=None)
     for year in range(today.year, today.year + LEAP_YEAR_SEARCH + 1):
         candidate = _real_date(year, month, day)
         if candidate and candidate >= today:
@@ -112,10 +117,10 @@ def _date_without_year(month: int, day: int, today: date) -> date | None:
     return None
 
 
-def _day_and_month(day: int, month: int, year_word: str | None, today: date) -> tuple[date | None, bool]:
+def _day_and_month(day: int, month: int, year_word: str | None, today: date, nearest_to_today: bool = False) -> tuple[date | None, bool]:
     if year_word and YEAR.match(year_word):
         return _real_date(int(year_word), month, day), True
-    return _date_without_year(month, day, today), False
+    return _date_without_year(month, day, today, nearest_to_today), False
 
 
 def next_weekday_after(today: date, weekday: int) -> date:
@@ -152,7 +157,7 @@ def _relative_day(tokens: list[Token], index: int, today: date) -> Found | None:
     return None
 
 
-def _calendar_day(tokens: list[Token], index: int, today: date) -> Found | None:
+def _calendar_day(tokens: list[Token], index: int, today: date, nearest_to_today: bool = False) -> Found | None:
     word = _word(tokens, index)
     if word is None:
         return None
@@ -165,27 +170,27 @@ def _calendar_day(tokens: list[Token], index: int, today: date) -> Found | None:
         day, month = int(slash.group(1)), int(slash.group(2))
         if not 1 <= month <= 12:
             return None
-        found, _ = _day_and_month(day, month, slash.group(3), today)
+        found, _ = _day_and_month(day, month, slash.group(3), today, nearest_to_today)
         return Found(1, found, is_guess=slash.group(3) is None) if found else None
     ordinal = ORDINAL.match(word)
     if ordinal:
         offset = 2 if _word(tokens, index + 1) == "of" else 1
         month_word = _word(tokens, index + offset)
         if month_word in MONTHS:
-            found, used_year = _day_and_month(int(ordinal.group(1)), MONTHS[month_word], _word(tokens, index + offset + 1), today)
+            found, used_year = _day_and_month(int(ordinal.group(1)), MONTHS[month_word], _word(tokens, index + offset + 1), today, nearest_to_today)
             return Found(offset + 1 + used_year, found) if found else None
     if word in MONTHS:
         day_word = _word(tokens, index + 1)
         day_match = ORDINAL.match(day_word or "")
         if day_match:
-            found, used_year = _day_and_month(int(day_match.group(1)), MONTHS[word], _word(tokens, index + 2), today)
+            found, used_year = _day_and_month(int(day_match.group(1)), MONTHS[word], _word(tokens, index + 2), today, nearest_to_today)
             return Found(2 + used_year, found) if found else None
     return None
 
 
-def _date_phrase(tokens: list[Token], index: int, today: date) -> Found | None:
+def _date_phrase(tokens: list[Token], index: int, today: date, nearest_to_today: bool = False) -> Found | None:
     lead = 1 if _word(tokens, index) == "on" else 0
-    found = _relative_day(tokens, index + lead, today) or _calendar_day(tokens, index + lead, today)
+    found = _relative_day(tokens, index + lead, today) or _calendar_day(tokens, index + lead, today, nearest_to_today)
     if found is None:
         return None
     return Found(found.size + lead, found.value, is_guess=found.is_guess and not lead)
@@ -231,10 +236,23 @@ def _bare_time(tokens: list[Token], index: int, after_at: bool) -> Found | None:
     return None
 
 
+def _is_plural_noun(word: str | None) -> bool:
+    if not word or len(word) <= MIN_PLURAL_NOUN_LENGTH or not word.isalpha() or word in WEEKDAYS or word in MONTHS:
+        return False
+    return word.endswith("s") and not word.endswith("ss")
+
+
+def _counts_something(tokens: list[Token], index: int, found: Found) -> bool:
+    quantity = _word(tokens, index)
+    return found.size == 1 and quantity is not None and quantity.isdigit() and _is_plural_noun(_word(tokens, index + 1))
+
+
 def _time_phrase(tokens: list[Token], index: int) -> Found | None:
     if _word(tokens, index) == "at":
         found = _bare_time(tokens, index + 1, after_at=True)
-        return Found(found.size + 1, found.value) if found else None
+        if found is None or _counts_something(tokens, index + 1, found):
+            return None
+        return Found(found.size + 1, found.value)
     return _bare_time(tokens, index, after_at=False)
 
 
@@ -347,19 +365,19 @@ def _resolve_due(found: dict, now: datetime) -> tuple[date | None, dict | None]:
 
 
 MATCHERS = (
-    ("repeat", lambda tokens, index, now: _repeat_phrase(tokens, index)),
-    ("date", lambda tokens, index, now: _date_phrase(tokens, index, now.date())),
-    ("time", lambda tokens, index, now: _time_phrase(tokens, index)),
-    ("priority", lambda tokens, index, now: _priority(tokens, index)),
-    ("list", lambda tokens, index, now: _list_name(tokens, index)),
+    ("repeat", lambda tokens, index, now, nearest_to_today: _repeat_phrase(tokens, index)),
+    ("date", lambda tokens, index, now, nearest_to_today: _date_phrase(tokens, index, now.date(), nearest_to_today)),
+    ("time", lambda tokens, index, now, nearest_to_today: _time_phrase(tokens, index)),
+    ("priority", lambda tokens, index, now, nearest_to_today: _priority(tokens, index)),
+    ("list", lambda tokens, index, now, nearest_to_today: _list_name(tokens, index)),
 )
 
 
-def _match_at(tokens: list[Token], index: int, now: datetime, found: dict) -> tuple[str, Found] | None:
+def _match_at(tokens: list[Token], index: int, now: datetime, found: dict, nearest_to_today: bool = False) -> tuple[str, Found] | None:
     for kind, matcher in MATCHERS:
         if kind in found:
             continue
-        match = matcher(tokens, index, now)
+        match = matcher(tokens, index, now, nearest_to_today)
         if match is not None:
             return kind, match
     return None
@@ -372,8 +390,15 @@ def _is_end_or_understood(tokens: list[Token], index: int, now: datetime, found:
     return following is not None and not following[1].is_guess
 
 
+def _is_past_date(match: tuple[str, Found], now: datetime) -> bool:
+    kind, result = match
+    return kind == "date" and result.value < now.date()
+
+
 def _match_in_title(tokens: list[Token], index: int, now: datetime, found: dict) -> tuple[str, Found] | None:
     match = _match_at(tokens, index, now, found)
+    if match is not None and _is_past_date(match, now):
+        return None
     if match is None or not match[1].is_guess:
         return match
     kind, result = match
@@ -414,7 +439,7 @@ def parse_schedule(text: str, now: datetime) -> tuple[date | None, str | None, d
     found: dict = {}
     index = 0
     while index < len(tokens):
-        match = _match_at(tokens, index, now, found)
+        match = _match_at(tokens, index, now, found, nearest_to_today=True)
         if match is None or match[0] not in SCHEDULE_KINDS:
             return None
         kind, result = match

@@ -187,3 +187,11 @@ def test_a_check_only_import_validates_and_stores_nothing(store):
     assert [entry["name"] for entry in store.lists()] == ["Inbox"]
     with pytest.raises(TaskError):
         import_tasks(store, {**payload, "tasks": [{"title": ""}]}, check_only=True)
+
+
+def test_todoist_overdue_dates_without_a_year_stay_overdue(store, clock):
+    clock.advance(33 * 24 * 3600)
+    data = todoist("task,Renew passport,,4,1,,,8 Dec,en,Europe/London", "task,Pay council tax,,4,1,,,15 Dec 09:00,en,Europe/London")
+    import_todoist_csv(store, data)
+    due = {task["title"]: (task["dueDate"], task["overdue"]) for task in store.list_tasks("today")}
+    assert due == {"Renew passport": ("2026-12-08", True), "Pay council tax": ("2026-12-15", True)}
